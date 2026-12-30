@@ -1,0 +1,44 @@
+{
+  "kind": "canvas",
+  "id": "example.tasks",
+  "name": "任务清单",
+  "nodes": [
+    {
+      "id": "example.tasks.list",
+      "title": "任务清单",
+      "menu": "任务清单",
+      "icon": "check",
+      "width": 352,
+      "height": 206,
+      "files": ["TODO.md", ".todo"],
+      "default_text": "- [x] 整理需求\n- [ ] 绘制草图\n- [ ] 核对细节",
+      "parse": [
+        "let out = \"\";",
+        "for line in file.text.split(\"\\n\") {",
+        "    line.trim();",
+        "    if line == \"\" || line.starts_with(\"#\") { continue; }",
+        "    line.replace(\"[X]\", \"[x]\");",
+        "    if !line.starts_with(\"- [\") { line = \"- [ ] \" + line; }",
+        "    out += line + \"\\n\";",
+        "}",
+        "out"
+      ],
+      "render": [
+        "let total = 0; let done = 0; let next = \"\"; let changed = false;",
+        "for line in node.text.split(\"\\n\") {",
+        "    if line.starts_with(\"- [x] \") { total += 1; done += 1; }",
+        "    if line.starts_with(\"- [ ] \") {",
+        "        total += 1;",
+        "        if !changed { line.replace(\"- [ ] \", \"- [x] \"); changed = true; }",
+        "    }",
+        "    next += line + \"\\n\";",
+        "}",
+        "next.trim();",
+        "let ratio = if total == 0 { 0.0 } else { done.to_float() / total.to_float() };",
+        "let blocks = [#{type: \"heading\", text: `已完成 ${done} / ${total}`}, #{type: \"progress\", value: ratio}, #{type: \"markdown\", text: node.text}];",
+        "if changed { blocks.push(#{type: \"button\", label: \"完成下一项\", set: next}); }",
+        "blocks"
+      ]
+    }
+  ]
+}

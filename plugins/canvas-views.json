@@ -1,0 +1,29 @@
+{
+  "kind": "canvas",
+  "id": "example.views",
+  "name": "节点视图示例",
+  "nodes": [
+    {
+      "id": "chat",
+      "width": 600,
+      "render": [
+        "let status = if node.running { \"回复中\" } else { \"就绪\" };",
+        "[#{type: \"muted\", text: `${node.agent} · ${node.turns} 轮对话 · ${status}`}, #{type: \"native\"}]"
+      ]
+    },
+    {
+      "id": "text",
+      "menu": "便笺节点",
+      "title": "便笺",
+      "render": "[#{type: \"muted\", text: `${node.text.len} 字符`}, #{type: \"native\"}]"
+    },
+    {
+      "id": "image",
+      "title": "图片预览",
+      "render": [
+        "if node.name == \"\" { return [#{type: \"native\"}]; }",
+        "[#{type: \"muted\", text: \"点击图片查看原图\"}, #{type: \"image\", crop: false}]"
+      ]
+    }
+  ]
+}

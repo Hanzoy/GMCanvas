@@ -1,338 +1,576 @@
-use crate::{logo, theme::Palette};
-use eframe::egui::{
-    self, emath::GuiRounding, pos2, vec2, Align2, Color32, CornerRadius, FontId, Painter, Pos2,
-    Rect, Sense, Shape, Stroke, StrokeKind, Ui, ViewportCommand,
+use crate::{
+    home, logo,
+    theme::{self, project_folder, Palette},
 };
+use eframe::egui::{
+    self, emath::GuiRounding, pos2, vec2, Align, Align2, Color32, FontId, Painter, Rect, Response,
+    Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, WidgetType,
+};
+use std::path::{Path, PathBuf};
 
-pub fn workspace(ui: &mut Ui, logo: egui::TextureId, home_open: &mut bool) -> Rect {
-    let colors = Palette::from_visuals(ui.visuals());
+const ROW_RADIUS: u8 = 8;
+const SIDEBAR_WIDTH: f32 = 204.0;
+pub(crate) const HEADER_HEIGHT: f32 = 54.0;
+
+pub struct Layout {
+    pub board: Rect,
+    pub content: Rect,
+    pub sidebar: Rect,
+    collapsed: bool,
+    collapse_id: egui::Id,
+}
+
+impl Layout {
+    pub(crate) fn set_sidebar(&self, ui: &Ui, expanded: bool) {
+        ui.data_mut(|d| d.insert_persisted(self.collapse_id, !expanded));
+        ui.ctx().request_repaint();
+    }
+}
+
+pub struct SidebarAction {
+    pub project: Option<PathBuf>,
+    pub reordered: bool,
+    pub settings: bool,
+}
+
+fn sidebar_shortcut() -> egui::KeyboardShortcut {
+    let modifiers = if cfg!(target_os = "macos") {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::ALT
+    };
+    egui::KeyboardShortcut::new(modifiers, egui::Key::S)
+}
+
+pub fn layout(ui: &Ui) -> Layout {
     let window = ui.max_rect();
-    let p = ui.painter();
-    let left = window.left();
-    let top = window.top();
-    let right = window.right();
-    let bottom = window.bottom();
-    p.rect_filled(window, 0, colors.app);
-    let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-    let title = Rect::from_min_max(window.min, pos2(right - 144.0, top + 48.0));
-    let drag = ui.interact(title, ui.id().with("title_bar"), Sense::click_and_drag());
-    if drag.double_clicked() {
+    let narrow = window.width() < 780.0;
+    let collapse_id = ui.id().with(if narrow {
+        "narrow_sidebar_collapsed"
+    } else {
+        "sidebar_hidden"
+    });
+    let mut collapsed = ui.data_mut(|d| d.get_persisted::<bool>(collapse_id).unwrap_or(narrow));
+    if ui.input_mut(|i| i.consume_shortcut(&sidebar_shortcut())) {
+        collapsed = !collapsed;
+        ui.data_mut(|d| d.insert_persisted(collapse_id, collapsed));
+    }
+    let mut sidebar = window.shrink(6.0);
+    // Only the overlay animates. Page layout always clears the expanded sidebar.
+    let content = window.with_min_x(sidebar.left() + SIDEBAR_WIDTH);
+    let target_width = if collapsed { 56.0 } else { SIDEBAR_WIDTH };
+    let width = if ui.style().animation_time > 0.0 {
         ui.ctx()
-            .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-    } else if drag.drag_started_by(egui::PointerButton::Primary) {
-        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+            .animate_value_with_time(ui.id().with("sidebar_width_anim"), target_width, 0.18)
+    } else {
+        target_width
+    };
+    sidebar.set_width(width);
+    Layout {
+        board: window,
+        content,
+        sidebar,
+        collapsed,
+        collapse_id,
     }
-    let buttons = [
-        (Icon::Minimize, "最小化", ViewportCommand::Minimized(true)),
-        (
-            if maximized {
-                Icon::Restore
-            } else {
-                Icon::Maximize
-            },
-            if maximized { "还原" } else { "最大化" },
-            ViewportCommand::Maximized(!maximized),
-        ),
-        (Icon::Close, "关闭", ViewportCommand::Close),
-    ];
-    for (index, (glyph, name, command)) in buttons.into_iter().enumerate() {
-        let center = pos2(right - 115.0 + 46.0 * index as f32, top + 24.0);
-        let hit = Rect::from_center_size(center, vec2(46.0, 44.0));
-        let button = ui.interact(hit, ui.id().with(("window", index)), Sense::click());
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
-        if button.hovered() || button.has_focus() {
-            let color = if index == 2 {
-                Color32::from_rgb(168, 47, 54)
-            } else {
-                colors.bar
-            };
-            p.rect_filled(hit.shrink(2.0), 5, color);
-        }
-        let ink = if index == 2 && (button.hovered() || button.has_focus()) {
-            Color32::WHITE
-        } else {
-            colors.secondary
-        };
-        icon(p, center, glyph, ink);
-        if button.on_hover_text(name).clicked() {
-            ui.ctx().send_viewport_cmd(command);
-        }
-    }
+}
 
-    let home_center = pos2(left + 28.0, top + 72.0);
-    let hit = Rect::from_center_size(home_center, vec2(42.0, 42.0));
-    let button = ui.interact(hit, ui.id().with("home"), Sense::click());
-    button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "回到主页"));
-    if button.hovered() || *home_open {
-        p.rect_filled(hit, 9, colors.hover);
-    }
-    if button.has_focus() {
-        p.rect_stroke(
-            hit,
-            9,
-            Stroke::new(1.0_f32, colors.focus),
-            StrokeKind::Inside,
-        );
-    }
-    let scale = p.pixels_per_point();
-    let side = (logo::SIZE * scale).round() / scale;
-    let start = (home_center - vec2(side, side) * 0.5).round_to_pixels(scale);
-    p.image(
-        logo,
-        Rect::from_min_size(start, vec2(side, side)),
-        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-        if ui.visuals().dark_mode {
-            Color32::WHITE
-        } else {
-            Color32::BLACK
-        },
-    );
-    if button
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("回到主页")
-        .clicked()
-    {
-        *home_open = true;
-    }
+pub fn workspace(
+    ui: &mut Ui,
+    layout: &Layout,
+    glass: Option<&crate::glass::Glass>,
+    logo: egui::TextureId,
+    project: &mut Option<PathBuf>,
+    projects: &mut [PathBuf],
+    settings_open: bool,
+) -> SidebarAction {
+    let window = ui.max_rect();
+    let colors = Palette::from_visuals(ui.visuals());
+    let header = window.with_max_y(window.top() + HEADER_HEIGHT);
+    let top = if ui.visuals().dark_mode {
+        Color32::from_black_alpha(90)
+    } else {
+        colors.app.gamma_multiply(190.0 / 255.0)
+    };
+    let mut fade = egui::Mesh::default();
+    fade.colored_vertex(header.left_top(), top);
+    fade.colored_vertex(header.right_top(), top);
+    fade.colored_vertex(header.right_bottom(), Color32::TRANSPARENT);
+    fade.colored_vertex(header.left_bottom(), Color32::TRANSPARENT);
+    fade.add_triangle(0, 1, 2);
+    fade.add_triangle(0, 2, 3);
+    ui.painter().add(Shape::mesh(fade));
 
-    appearance_menu(ui, pos2(left + 28.0, bottom - 32.0), colors, Icon::Settings);
-
-    let panel = Rect::from_min_max(
-        pos2(left + 56.0, top + 48.0),
-        pos2(right - 8.0, bottom - 8.0),
-    );
-    let header = Rect::from_min_max(panel.min, pos2(panel.right(), panel.top() + 36.0));
-    p.rect_filled(
-        header,
-        CornerRadius {
-            nw: 12,
-            ne: 12,
-            sw: 0,
-            se: 0,
-        },
-        colors.bar,
-    );
-    let tab = header.left_center();
-    if *home_open {
-        p.text(
-            tab + vec2(16.0, 0.0),
-            Align2::LEFT_CENTER,
-            "主页",
-            FontId::proportional(12.0),
+    let title_inset = (layout.content.left() - window.left() + 12.0).min(header.width() * 0.45);
+    let title = header.shrink2(vec2(title_inset, 0.0));
+    if let Some(root) = project.as_deref() {
+        let name = root
+            .file_name()
+            .unwrap_or(root.as_os_str())
+            .to_string_lossy();
+        let mut name_rect = title;
+        name_rect.set_top(header.top() + 5.0);
+        name_rect.set_bottom(header.center().y + 5.0);
+        content_label(
+            ui,
+            name_rect,
+            name.as_ref(),
+            theme::title_font(ui, 17.0),
             colors.text,
         );
-    } else {
-        icon(p, tab + vec2(20.0, 0.0), Icon::Board, colors.text);
-        p.text(
-            tab + vec2(33.0, 0.0),
-            Align2::LEFT_CENTER,
+        let mut subtitle = title;
+        subtitle.set_top(name_rect.bottom());
+        subtitle.set_bottom(header.bottom() - 4.0);
+        content_label(
+            ui,
+            subtitle,
             "画布",
             FontId::proportional(12.0),
+            colors.secondary,
+        );
+    } else {
+        content_label(
+            ui,
+            title.translate(vec2(0.0, home::TOP_OFFSET + 12.0)),
+            "主页",
+            theme::title_font(ui, 21.0),
             colors.text,
         );
-        icon(p, tab + vec2(98.0, 0.0), Icon::Add, colors.muted);
     }
-    appearance_menu(
-        ui,
-        header.right_center() - vec2(19.0, 0.0),
-        colors,
-        Icon::Sliders,
-    );
-    if !maximized {
-        resize_edges(ui, window);
-    }
-    Rect::from_min_max(header.left_bottom(), panel.max)
+
+    let surface = layout.sidebar;
+    let label_alpha = ((surface.width() - 96.0) / 72.0).clamp(0.0, 1.0);
+    let group_id = ui.id().with("sidebar_project_group");
+    egui::Area::new(ui.id().with("sidebar_overlay"))
+        .order(if settings_open {
+            egui::Order::Middle
+        } else {
+            egui::Order::Foreground
+        })
+        .fixed_pos(surface.min)
+        .default_size(surface.size())
+        .constrain(false)
+        .movable(false)
+        .fade_in(false)
+        .sense(Sense::click_and_drag() - Sense::focusable_noninteractive())
+        .show(ui.ctx(), |ui| {
+            // The full material is a hit target, including the space between controls.
+            ui.set_width(surface.width());
+            ui.set_height(surface.height());
+            crate::glass::surface(ui, surface, 15, glass);
+            let inner = surface.shrink2(vec2(8.0, 7.0));
+            let toggle = Rect::from_center_size(inner.min + vec2(20.0, 16.0), vec2(32.0, 32.0));
+            sidebar_toggle(ui, toggle, layout, colors);
+            let home_row = Rect::from_min_size(
+                pos2(inner.left(), toggle.bottom() + 4.0),
+                vec2(inner.width(), 40.0),
+            );
+            let mut project_action = (None, false);
+            let on_home = project.is_none();
+            let response = ui.interact(
+                home_row,
+                ui.id().with("home"),
+                if on_home {
+                    Sense::hover()
+                } else {
+                    Sense::click()
+                },
+            );
+            response.widget_info(|| {
+                WidgetInfo::selected(WidgetType::SelectableLabel, true, on_home, "回到主页")
+            });
+            if !on_home && response.clicked() {
+                *project = None;
+                ui.ctx().request_repaint();
+            }
+            nav_background(ui.painter(), &response, project.is_none(), colors);
+            let center = home_row.left_center() + vec2(20.0, 0.0);
+            let scale = ui.painter().pixels_per_point();
+            let side = (logo::SIZE * scale).round() / scale;
+            let start = (center - vec2(side, side) * 0.5).round_to_pixels(scale);
+            ui.painter().image(
+                logo,
+                Rect::from_min_size(start, vec2(side, side)),
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                colors.text,
+            );
+            if label_alpha > 0.02 {
+                ui.painter_at(home_row).text(
+                    pos2(center.x + 23.0, center.y),
+                    Align2::LEFT_CENTER,
+                    "GMCanvas",
+                    if project.is_none() {
+                        theme::title_font(ui, 16.0)
+                    } else {
+                        FontId::proportional(16.0)
+                    },
+                    colors.text.gamma_multiply(label_alpha),
+                );
+            }
+            if project.is_some() {
+                response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("回到主页");
+            }
+
+            let settings =
+                Rect::from_min_max(inner.left_bottom() - vec2(0.0, 38.0), inner.right_bottom());
+            let group = Rect::from_min_size(
+                home_row.left_bottom() + vec2(0.0, 12.0),
+                vec2(inner.width(), 26.0),
+            );
+            if !projects.is_empty() && project_group(ui, group, group_id, label_alpha, colors) {
+                let list = Rect::from_min_max(
+                    group.left_bottom() + vec2(0.0, 2.0),
+                    pos2(inner.right(), settings.top() - 8.0),
+                );
+                project_action =
+                    project_shortcuts(ui, list, label_alpha, projects, project.as_deref(), colors);
+            }
+            SidebarAction {
+                project: project_action.0,
+                reordered: project_action.1,
+                settings: settings_button(ui, settings, label_alpha, settings_open, colors),
+            }
+        })
+        .inner
 }
 
-fn appearance_menu(ui: &Ui, center: Pos2, colors: Palette, glyph: Icon) {
-    let in_sidebar = matches!(glyph, Icon::Settings);
-    let (label, size, placement) = if in_sidebar {
-        ("设置", 38.0, egui::AboveOrBelow::Above)
+fn sidebar_toggle(ui: &Ui, rect: Rect, layout: &Layout, colors: Palette) {
+    let label = if layout.collapsed {
+        "展开侧栏"
     } else {
-        ("外观", 30.0, egui::AboveOrBelow::Below)
+        "收起侧栏"
     };
-    let rect = Rect::from_center_size(center, vec2(size, size));
-    let button = ui.interact(rect, ui.id().with(label), Sense::click());
-    button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    let popup_id = button.id.with("menu");
-    let highlighted =
-        button.hovered() || button.has_focus() || ui.memory(|m| m.is_popup_open(popup_id));
-    if in_sidebar {
-        ui.painter().circle_filled(
-            center,
-            15.0,
-            if highlighted {
-                colors.hover
-            } else {
-                colors.surface
-            },
-        );
-        if button.has_focus() {
-            ui.painter()
-                .circle_stroke(center, 15.0, Stroke::new(1.0_f32, colors.focus));
-        }
-    } else if highlighted {
-        ui.painter().rect_filled(rect, 6, colors.hover);
-    }
-    icon(ui.painter(), center, glyph, colors.secondary);
-    let button = button
+    let button = ui.interact(rect, ui.id().with("toggle_sidebar"), Sense::click());
+    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    nav_background(ui.painter(), &button, false, colors);
+    let icon = Rect::from_center_size(rect.center(), vec2(17.0, 14.0));
+    let pen = Stroke::new(1.4_f32, colors.secondary);
+    ui.painter().rect_stroke(icon, 3, pen, StrokeKind::Inside);
+    ui.painter().vline(
+        icon.left() + 6.0,
+        icon.top() + 1.0..=icon.bottom() - 1.0,
+        pen,
+    );
+    let hint = format!("{label}  {}", ui.ctx().format_shortcut(&sidebar_shortcut()));
+    if button
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label);
+        .on_hover_text(hint)
+        .clicked()
+    {
+        layout.set_sidebar(ui, layout.collapsed);
+    }
+}
+
+fn project_group(ui: &Ui, rect: Rect, id: egui::Id, label_alpha: f32, colors: Palette) -> bool {
+    let mut expanded = ui.data_mut(|d| d.get_persisted::<bool>(id).unwrap_or(true));
+    let button = ui.interact(rect, id, Sense::click());
     if button.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(popup_id));
+        expanded = !expanded;
+        ui.data_mut(|d| d.insert_persisted(id, expanded));
     }
-    egui::popup_above_or_below_widget(
-        ui,
-        popup_id,
-        &button,
-        placement,
-        egui::PopupCloseBehavior::CloseOnClick,
-        |ui| {
-            ui.set_min_width(104.0);
-            if in_sidebar {
-                ui.weak("外观");
-            }
-            let current = ui.ctx().options(|o| o.theme_preference);
-            for (mode, text) in [
-                (egui::ThemePreference::Light, "浅色"),
-                (egui::ThemePreference::Dark, "深色"),
-                (egui::ThemePreference::System, "跟随系统"),
-            ] {
-                if ui.selectable_label(current == mode, text).clicked() {
-                    ui.ctx().set_theme(mode);
-                    ui.memory_mut(|m| m.close_popup());
-                }
-            }
-        },
-    );
-}
-
-pub fn home(ui: &mut Ui, rect: Rect) -> egui::Response {
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: 9,
-            se: 9,
-        },
-        Palette::from_visuals(ui.visuals()).canvas,
-    );
-    ui.put(
-        Rect::from_center_size(rect.center(), vec2(144.0, 40.0)),
-        egui::Button::new("继续画布").corner_radius(8),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn resize_edges(ui: &Ui, window: Rect) {
-    use egui::CursorIcon::{ResizeHorizontal, ResizeNeSw, ResizeNwSe, ResizeVertical};
-    use egui::ResizeDirection::*;
-
-    let inner = window.shrink(5.0);
-    let xs = [window.left(), inner.left(), inner.right(), window.right()];
-    let ys = [window.top(), inner.top(), inner.bottom(), window.bottom()];
-    let primary_pressed = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
-    for (col, row, direction, cursor) in [
-        (1, 0, North, ResizeVertical),
-        (1, 2, South, ResizeVertical),
-        (0, 1, West, ResizeHorizontal),
-        (2, 1, East, ResizeHorizontal),
-        (0, 0, NorthWest, ResizeNwSe),
-        (2, 0, NorthEast, ResizeNeSw),
-        (0, 2, SouthWest, ResizeNeSw),
-        (2, 2, SouthEast, ResizeNwSe),
-    ] {
-        let hit = Rect::from_min_max(pos2(xs[col], ys[row]), pos2(xs[col + 1], ys[row + 1]));
-        let response = ui
-            .interact(
-                hit,
-                ui.id().with(("window_resize", col, row)),
-                Sense::click_and_drag() - Sense::focusable_noninteractive(),
-            )
-            .on_hover_and_drag_cursor(cursor);
-        if primary_pressed && response.is_pointer_button_down_on() {
-            ui.ctx()
-                .send_viewport_cmd(ViewportCommand::BeginResize(direction));
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Icon {
-    Minimize,
-    Maximize,
-    Restore,
-    Close,
-    Sliders,
-    Settings,
-    Board,
-    Add,
-}
-
-fn icon(p: &Painter, at: Pos2, glyph: Icon, ink: Color32) {
-    let pen = Stroke::new(1.1_f32, ink);
-    let pt = |x, y| at + vec2(x, y);
-    let path = |points: &[(f32, f32)]| {
-        p.add(Shape::line(
-            points.iter().map(|&(x, y)| pt(x, y)).collect(),
-            pen,
-        ));
+    let label = if expanded {
+        "折叠项目"
+    } else {
+        "展开项目"
     };
-    let ring = |x, y, r| {
-        p.circle_stroke(pt(x, y), r, pen);
-    };
-    let box_at = |x, y, w, h, radius| {
-        p.rect_stroke(
-            Rect::from_center_size(pt(x, y), vec2(w, h)),
-            radius,
-            pen,
-            StrokeKind::Inside,
+    button.widget_info(|| WidgetInfo::labeled(WidgetType::CollapsingHeader, true, label));
+    nav_background(ui.painter(), &button, false, colors);
+    if label_alpha > 0.02 {
+        ui.painter_at(rect).text(
+            rect.left_center() + vec2(9.0, 0.0),
+            Align2::LEFT_CENTER,
+            "项目",
+            FontId::proportional(12.0),
+            colors.secondary.gamma_multiply(label_alpha),
         );
+    }
+    let center = rect
+        .center()
+        .lerp(rect.right_center() - vec2(13.0, 0.0), label_alpha);
+    let points = if expanded {
+        [vec2(-3.5, -1.75), vec2(0.0, 1.75), vec2(3.5, -1.75)]
+    } else {
+        [vec2(-1.75, -3.5), vec2(1.75, 0.0), vec2(-1.75, 3.5)]
     };
-    match glyph {
-        Icon::Minimize => path(&[(-4.5, 0.5), (4.5, 0.5)]),
-        Icon::Maximize => box_at(0.0, 0.0, 10.0, 10.0, 0),
-        Icon::Restore => {
-            box_at(-1.0, 1.0, 8.0, 8.0, 0);
-            path(&[
-                (-2.5, -3.0),
-                (-2.5, -5.0),
-                (5.0, -5.0),
-                (5.0, 2.5),
-                (3.0, 2.5),
-            ]);
-        }
-        Icon::Close => {
-            path(&[(-4.0, -4.0), (4.0, 4.0)]);
-            path(&[(-4.0, 4.0), (4.0, -4.0)]);
-        }
-        Icon::Sliders => {
-            for (y, x) in [(-3.4, 2.0), (3.0, -2.2)] {
-                path(&[(-6.5, y), (x - 2.0, y)]);
-                ring(x, y, 1.8);
-                path(&[(x + 2.0, y), (6.5, y)]);
+    ui.painter().add(Shape::line(
+        points.into_iter().map(|offset| center + offset).collect(),
+        Stroke::new(1.4_f32, colors.secondary),
+    ));
+    button.on_hover_text(label);
+    expanded
+}
+
+fn content_label(ui: &mut Ui, rect: Rect, text: &str, font: FontId, ink: Color32) {
+    let mut line = ui.new_child(UiBuilder::new().max_rect(rect).layout(
+        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+    ));
+    line.set_clip_rect(rect);
+    line.add(
+        egui::Label::new(egui::RichText::new(text).font(font).color(ink))
+            .halign(Align::Center)
+            .selectable(false)
+            .truncate(),
+    );
+}
+
+fn nav_background(p: &Painter, button: &Response, selected: bool, colors: Palette) {
+    if selected {
+        p.rect_filled(button.rect, ROW_RADIUS, colors.selection);
+    }
+    colors.interaction(p, button, button.rect, ROW_RADIUS, selected);
+}
+
+fn project_shortcuts(
+    ui: &mut Ui,
+    bounds: Rect,
+    label_alpha: f32,
+    projects: &mut [PathBuf],
+    active: Option<&Path>,
+    colors: Palette,
+) -> (Option<PathBuf>, bool) {
+    struct DraggedShortcut(PathBuf);
+    const ROW_HEIGHT: f32 = 36.0;
+
+    let mut rail = ui.new_child(
+        UiBuilder::new()
+            .id_salt("project_shortcuts")
+            .max_rect(bounds),
+    );
+    rail.set_clip_rect(bounds);
+    rail.spacing_mut().item_spacing.y = 3.0;
+    let mut picked = None;
+    let mut reorder = None;
+    egui::ScrollArea::vertical().show_rows(&mut rail, ROW_HEIGHT, projects.len(), |ui, rows| {
+        let spacing = ui.spacing().item_spacing.y;
+        let stride = ROW_HEIGHT + spacing;
+        let list_top = ui.max_rect().top() - rows.start as f32 * stride;
+        for index in rows {
+            let root = &projects[index];
+            let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW_HEIGHT));
+            let button = ui.interact(rect, ui.id().with(root), Sense::click_and_drag());
+            if button.drag_started_by(egui::PointerButton::Primary) {
+                button.dnd_set_drag_payload(DraggedShortcut(root.clone()));
+            }
+            let name = root
+                .file_name()
+                .unwrap_or(root.as_os_str())
+                .to_string_lossy();
+            let selected = active == Some(root.as_path());
+            button.widget_info(|| {
+                WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, &name)
+            });
+            nav_background(ui.painter(), &button, selected, colors);
+            let center = rect.left_center() + vec2(20.0, 0.0);
+            let icon_ink = if selected {
+                colors.text
+            } else {
+                colors.secondary
+            };
+            project_folder(ui.painter(), center, 0.68, icon_ink);
+            if label_alpha > 0.02 {
+                let width = rect.width() - 45.0;
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    name.to_string(),
+                    if selected {
+                        theme::title_font(ui, 14.0)
+                    } else {
+                        FontId::proportional(14.0)
+                    },
+                    icon_ink.gamma_multiply(label_alpha),
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+                let text = ui.painter().layout_job(job);
+                ui.painter().galley(
+                    pos2(rect.left() + 39.0, center.y - text.size().y * 0.5),
+                    text,
+                    colors.text,
+                );
+            }
+            let menu_id = button.id.with("sort_menu");
+            let keyboard_open = button.has_focus()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+            if button.secondary_clicked() || keyboard_open {
+                ui.memory_mut(|m| m.open_popup(menu_id));
+            }
+            let change = egui::popup_above_or_below_widget(
+                ui,
+                menu_id,
+                &button,
+                egui::AboveOrBelow::Below,
+                egui::PopupCloseBehavior::CloseOnClickOutside,
+                |menu| {
+                    menu.ctx().set_sublayer(button.layer_id, menu.layer_id());
+                    menu.set_min_width(132.0);
+                    let mut change = None;
+                    let mut focus_first = keyboard_open;
+                    for (symbol, label, target) in [
+                        ("↑", "上移", index.checked_sub(1)),
+                        (
+                            "↓",
+                            "下移",
+                            (index + 1 < projects.len()).then_some(index + 1),
+                        ),
+                    ] {
+                        let item = menu
+                            .add_enabled_ui(target.is_some(), |ui| {
+                                let (rect, item) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 30.0),
+                                    Sense::click(),
+                                );
+                                item.widget_info(|| {
+                                    WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label)
+                                });
+                                nav_background(ui.painter(), &item, false, colors);
+                                let ink = if ui.is_enabled() {
+                                    colors.text
+                                } else {
+                                    colors.muted
+                                };
+                                ui.painter().text(
+                                    rect.left_center() + vec2(14.0, 0.0),
+                                    Align2::CENTER_CENTER,
+                                    symbol,
+                                    FontId::proportional(16.0),
+                                    ink,
+                                );
+                                ui.painter().text(
+                                    rect.left_center() + vec2(30.0, 0.0),
+                                    Align2::LEFT_CENTER,
+                                    label,
+                                    FontId::proportional(14.0),
+                                    ink,
+                                );
+                                item
+                            })
+                            .inner;
+                        if focus_first && target.is_some() {
+                            item.request_focus();
+                            focus_first = false;
+                        }
+                        if item.clicked() {
+                            change = target;
+                            if item.has_focus() {
+                                button.request_focus();
+                            }
+                        }
+                    }
+                    if menu.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        button.request_focus();
+                    }
+                    change
+                },
+            )
+            .flatten();
+            if let Some(to) = change {
+                reorder = Some((index, to));
+                ui.memory_mut(|m| m.close_popup());
+                ui.scroll_to_rect(
+                    rect.translate(vec2(0.0, (to as f32 - index as f32) * stride)),
+                    None,
+                );
+            }
+            if button
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_ui(|ui| {
+                    ui.strong(name.as_ref());
+                    ui.weak(home::display_path(root));
+                })
+                .clicked()
+                && !selected
+            {
+                picked = Some(root.clone());
             }
         }
-        Icon::Settings => {
-            let pitch = std::f32::consts::TAU / 8.0;
-            let mut outline = Vec::with_capacity(32);
-            for tooth in 0..8 {
-                for (offset, radius) in [(-0.36, 6.0), (-0.22, 7.8), (0.22, 7.8), (0.36, 6.0)] {
-                    let angle = (tooth as f32 + offset) * pitch;
-                    outline.push(at + egui::Vec2::angled(angle) * radius);
+        let Some(dragged) = egui::DragAndDrop::payload::<DraggedShortcut>(ui.ctx()) else {
+            return;
+        };
+        let Some(pointer) = ui
+            .ctx()
+            .pointer_interact_pos()
+            .filter(|p| bounds.contains(*p))
+        else {
+            return;
+        };
+        // Include the gaps between rows and the empty space after the last shortcut.
+        let slot = ((pointer.y - list_top + spacing * 0.5) / stride)
+            .round()
+            .clamp(0.0, projects.len() as f32) as usize;
+        let marker = (list_top + slot as f32 * stride - spacing * 0.5)
+            .clamp(bounds.top() + 1.0, bounds.bottom() - 1.0);
+        ui.painter().hline(
+            bounds.left() + 4.0..=ui.max_rect().right() - 4.0,
+            marker,
+            Stroke::new(2.0_f32, colors.accent),
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        if ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
+            if let Some(from) = projects.iter().position(|root| root == &dragged.0) {
+                let to = if from < slot { slot - 1 } else { slot };
+                if from != to {
+                    reorder = Some((from, to));
                 }
             }
-            p.add(Shape::closed_line(outline, pen));
-            ring(0.0, 0.0, 2.3);
+            egui::DragAndDrop::clear_payload(ui.ctx());
+        } else {
+            let edge_speed = (bounds.top() + 22.0 - pointer.y).max(0.0)
+                - (pointer.y - bounds.bottom() + 22.0).max(0.0);
+            if edge_speed != 0.0 && projects.len() as f32 * stride > bounds.height() {
+                let dt = ui.input(|i| i.stable_dt.min(0.05));
+                ui.scroll_with_delta_animation(
+                    vec2(0.0, edge_speed * 16.0 * dt),
+                    egui::style::ScrollAnimation::none(),
+                );
+                ui.ctx().request_repaint();
+            }
         }
-        Icon::Board => {
-            box_at(0.0, 0.0, 12.0, 10.0, 3);
-            path(&[(-4.0, 1.0), (-2.0, -1.0), (1.0, 2.0), (3.5, 0.0)]);
-        }
-        Icon::Add => {
-            path(&[(-4.5, 0.0), (4.5, 0.0)]);
-            path(&[(0.0, -4.5), (0.0, 4.5)]);
-        }
+    });
+    if let Some((from, to)) = reorder {
+        reorder_project(projects, from, to);
+        ui.ctx().request_repaint();
+        (None, true)
+    } else {
+        (picked, false)
     }
+}
+
+pub(crate) fn reorder_project(projects: &mut [PathBuf], from: usize, to: usize) {
+    if from < to {
+        projects[from..=to].rotate_left(1);
+    } else {
+        projects[to..=from].rotate_right(1);
+    }
+}
+
+fn settings_button(
+    ui: &Ui,
+    rect: Rect,
+    label_alpha: f32,
+    settings_open: bool,
+    colors: Palette,
+) -> bool {
+    let button = ui.interact(rect, ui.id().with("settings"), Sense::click());
+    button.widget_info(|| {
+        WidgetInfo::selected(WidgetType::SelectableLabel, true, settings_open, "设置")
+    });
+    nav_background(ui.painter(), &button, settings_open, colors);
+    let center = rect.left_center() + vec2(20.0, 0.0);
+    crate::settings::controls::settings_glyph(ui.painter(), center, colors.secondary);
+    if label_alpha > 0.02 {
+        ui.painter_at(rect).text(
+            center + vec2(19.0, 0.0),
+            Align2::LEFT_CENTER,
+            "设置",
+            FontId::proportional(14.0),
+            colors.text.gamma_multiply(label_alpha),
+        );
+    }
+    button
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "设置  {}",
+            ui.ctx().format_shortcut(&crate::settings_shortcut())
+        ))
+        .clicked()
 }

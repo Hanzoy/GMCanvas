@@ -1,0 +1,7 @@
+{
+  "id": "opencode",
+  "name": "OpenCode",
+  "command": "opencode",
+  "windows_path": "node_modules/opencode-ai/bin/opencode.exe",
+  "args": ["acp"]
+}

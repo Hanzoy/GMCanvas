@@ -1,7 +1,11 @@
-use crate::theme::Palette;
+use crate::{
+    glass,
+    settings::segmented::{self, ToolbarIcons},
+    theme::Palette,
+};
 use eframe::egui::{
-    self, pos2, vec2, Align2, Area, Color32, CursorIcon, FontId, Frame, Order, Painter, Pos2, Rect,
-    Response, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType,
+    self, vec2, Align2, Area, Color32, CursorIcon, FontId, Order, Painter, Rect, Sense, Shape,
+    Stroke, Ui, UiBuilder, WidgetInfo, WidgetType,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -14,213 +18,183 @@ pub enum Action {
     Home,
 }
 
+const BUTTON: f32 = 38.0;
+const PERCENT_WIDTH: f32 = 54.0;
+const DIVIDER: f32 = 10.0;
+const INSET: f32 = 4.0;
+pub(super) const EDGE_INSET: f32 = 16.0;
+
+const VIEW_WIDTH: f32 = 3.0 * BUTTON + PERCENT_WIDTH + DIVIDER + 2.0 * INSET;
+
+pub(super) fn tool_controls_rect(board: Rect, available: Rect) -> Rect {
+    let size = vec2(2.0 * (BUTTON + INSET), BUTTON + 2.0 * INSET)
+        .min(available.size().max(egui::Vec2::ZERO));
+    let left = (board.center().x - size.x * 0.5)
+        .max(available.left() + EDGE_INSET)
+        .min(available.right() - size.x);
+    let top = (board.top() + crate::shell::HEADER_HEIGHT).min(board.bottom() - size.y);
+    Rect::from_min_size(egui::pos2(left, top), size)
+}
+
+pub(super) fn view_controls_rect(board: Rect) -> Rect {
+    let size = vec2(VIEW_WIDTH, BUTTON + 2.0 * INSET).min(board.size().max(egui::Vec2::ZERO));
+    let margin = (board.size() - size)
+        .max(egui::Vec2::ZERO)
+        .min(vec2(EDGE_INSET, EDGE_INSET));
+    Rect::from_min_size(board.max - margin - size, size)
+}
+
 pub fn show(
-    ctx: &egui::Context,
-    rect: Rect,
+    parent: &Ui,
+    available: Rect,
     zoom: f64,
     hand: bool,
-    composer_top: f32,
+    glass: Option<&glass::Glass>,
+    settings_open: bool,
 ) -> Option<Action> {
-    use Action::*;
-
-    let mut clicked = None;
-    let tools_y = composer_top - 10.0;
-    let expanded = rect.bottom() - composer_top > 80.0;
-    let (zoom_corner, zoom_pos) = if rect.width() < 450.0 {
-        (Align2::RIGHT_TOP, rect.right_top() + vec2(-14.0, 12.0))
-    } else {
-        let y = if expanded && rect.width() < 950.0 {
-            tools_y
-        } else {
-            rect.bottom() - 14.0
-        };
-        (Align2::LEFT_BOTTOM, pos2(rect.left() + 14.0, y))
+    let board = parent.max_rect();
+    if !available.is_positive() {
+        return None;
+    }
+    let tools = tool_controls_rect(board, available);
+    let area = |id, bounds: Rect| {
+        Area::new(id)
+            .order(Order::Middle)
+            .fixed_pos(bounds.min)
+            .default_size(bounds.size())
+            .constrain_to(available)
+            .fade_in(false)
+            .movable(false)
+            .interactable(!settings_open)
+            .enabled(!settings_open)
+            .sense(Sense::click_and_drag() - Sense::focusable_noninteractive())
     };
-    capsule(
-        ctx,
-        "canvas_zoom",
-        rect,
-        zoom_corner,
-        zoom_pos,
-        |ui, palette| {
-            for action in [ZoomOut, ResetZoom, ZoomIn] {
-                let enabled = match action {
-                    ZoomOut => zoom > 0.1,
-                    ZoomIn => zoom < 2.0,
-                    _ => true,
+    let current = if hand { Action::Hand } else { Action::Select };
+    let tool_id = parent.id().with("canvas_tools");
+    let next = area(tool_id, tools)
+        .show(parent.ctx(), |ui| {
+            let (track, _) = ui.allocate_exact_size(tools.size(), Sense::hover());
+            segmented::show(
+                ui,
+                tool_id.with("segment"),
+                track,
+                &[(Action::Select, "选择工具"), (Action::Hand, "平移工具")],
+                current,
+                Palette::from_visuals(ui.visuals()),
+                glass,
+                Some(ToolbarIcons {
+                    draw: draw_icon,
+                    help: help_text,
+                }),
+            )
+        })
+        .inner;
+    let view = view_controls_rect(available);
+    let zoom_action = area(parent.id().with("canvas_view"), view)
+        .show(parent.ctx(), |ui| {
+            let (bounds, _) = ui.allocate_exact_size(view.size(), Sense::hover());
+            glass::surface(ui, bounds, 23, glass);
+            zoom_controls(ui, bounds, zoom, Palette::from_visuals(ui.visuals()))
+        })
+        .inner;
+    zoom_action.or_else(|| (current != next).then_some(next))
+}
+
+fn help_text(action: Action) -> &'static str {
+    match action {
+        Action::Select => "选择工具 · 拖动可框选",
+        Action::Hand => "平移工具 · 拖动可移动画布",
+        Action::Home => "复位视图 · 回到原点并恢复 100% 缩放",
+        Action::ZoomOut => "缩小",
+        Action::ZoomIn => "放大",
+        Action::ResetZoom => "恢复 100% 缩放",
+    }
+}
+
+fn zoom_controls(ui: &mut Ui, bounds: Rect, zoom: f64, colors: Palette) -> Option<Action> {
+    let inner = bounds.shrink(INSET);
+    if !inner.is_positive() {
+        return None;
+    }
+    let scale = inner.width() / (VIEW_WIDTH - 2.0 * INSET);
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    row.spacing_mut().item_spacing.x = 0.0;
+    let mut clicked = None;
+    for (action, label, enabled) in [
+        (Action::ZoomOut, "缩小", zoom > 0.1),
+        (Action::ResetZoom, "恢复 100% 缩放", true),
+        (Action::ZoomIn, "放大", zoom < 2.0),
+        (Action::Home, "复位画布视图", true),
+    ] {
+        if action == Action::Home {
+            let (gap, _) =
+                row.allocate_exact_size(vec2(DIVIDER * scale, inner.height()), Sense::hover());
+            let half = (gap.height() * 0.5).min(8.0);
+            row.painter().vline(
+                gap.center().x,
+                gap.center().y - half..=gap.center().y + half,
+                Stroke::new(1.0_f32, colors.glass_divider),
+            );
+        }
+        let width = if action == Action::ResetZoom {
+            PERCENT_WIDTH
+        } else {
+            BUTTON
+        };
+        if row
+            .add_enabled(enabled, |ui: &mut Ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(width * scale, inner.height()), Sense::click());
+                response.widget_info(|| {
+                    WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label)
+                });
+                let painter = ui.painter();
+                colors.interaction(painter, &response, rect.shrink(1.0), 18, false);
+                let ink = if response.hovered() {
+                    colors.text
+                } else {
+                    colors.secondary
                 };
-                if ui
-                    .add_enabled(enabled, |ui: &mut Ui| {
-                        control(ui, action, zoom, hand, palette)
-                    })
-                    .clicked()
-                {
-                    clicked = Some(action);
+                if action == Action::ResetZoom {
+                    painter.with_clip_rect(rect).text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        format!("{:.0}%", zoom * 100.0),
+                        FontId::proportional(14.0 * scale),
+                        ink,
+                    );
+                } else {
+                    let side = 20.0_f32.min(rect.width()).min(rect.height());
+                    draw_icon(
+                        painter,
+                        Rect::from_center_size(rect.center(), vec2(side, side)),
+                        action,
+                        ink,
+                    );
                 }
-            }
-        },
-    );
-    capsule(
-        ctx,
-        "canvas_tools",
-        rect,
-        Align2::CENTER_BOTTOM,
-        pos2(rect.center().x, tools_y),
-        |ui, palette| {
-            for (label, is_asset) in [("添加节点（后续开放）", false), ("素材（后续开放）", true)]
-            {
-                ui.add_enabled(false, |ui: &mut Ui| {
-                    let (box_rect, response) =
-                        ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
-                    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, false, label));
-                    let center = box_rect.center();
-                    let stroke = Stroke::new(1.35_f32, palette.text);
-                    let painter = ui.painter();
-                    if is_asset {
-                        painter.rect_stroke(
-                            Rect::from_center_size(center, vec2(13.0, 15.0)),
-                            3,
-                            stroke,
-                            StrokeKind::Inside,
-                        );
-                        painter.rect_stroke(
-                            Rect::from_center_size(center - vec2(0.0, 2.8), vec2(7.3, 3.6)),
-                            1,
-                            stroke,
-                            StrokeKind::Inside,
-                        );
-                        painter.line_segment(
-                            [center + vec2(-4.2, 2.6), center + vec2(-1.1, 2.6)],
-                            stroke,
-                        );
-                        painter.line_segment(
-                            [center + vec2(-2.7, 1.1), center + vec2(-2.7, 4.1)],
-                            stroke,
-                        );
-                        painter.circle_stroke(center + vec2(2.6, 2.8), 1.0, stroke);
-                    } else {
-                        painter.line_segment(
-                            [center - vec2(6.4, 0.0), center + vec2(6.4, 0.0)],
-                            stroke,
-                        );
-                        painter.line_segment(
-                            [center - vec2(0.0, 6.4), center + vec2(0.0, 6.4)],
-                            stroke,
-                        );
-                    }
-                    response
-                })
-                .on_disabled_hover_text(label);
-            }
-            for action in [Select, Hand, Home] {
-                if control(ui, action, zoom, hand, palette).clicked() {
-                    clicked = Some(action);
-                }
-            }
-        },
-    );
+                response
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(help_text(action))
+            })
+            .clicked()
+        {
+            clicked = Some(action);
+        }
+    }
     clicked
 }
 
-fn capsule(
-    ctx: &egui::Context,
-    id: &'static str,
-    rect: Rect,
-    pivot: Align2,
-    position: Pos2,
-    buttons: impl FnOnce(&mut Ui, Palette),
-) {
-    Area::new(id.into())
-        .order(Order::Foreground)
-        .sense(Sense::hover())
-        .constrain_to(rect)
-        .pivot(pivot)
-        .fixed_pos(position)
-        .default_size(egui::Vec2::ZERO)
-        .show(ctx, |ui| {
-            let palette = Palette::from_visuals(ui.visuals());
-            let shadow_alpha = if ui.visuals().dark_mode { 62 } else { 24 };
-            Frame::NONE
-                .inner_margin(5)
-                .corner_radius(12)
-                .fill(palette.surface)
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 5],
-                    blur: 16,
-                    spread: 0,
-                    color: Color32::from_black_alpha(shadow_alpha),
-                })
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    ui.horizontal(|ui| buttons(ui, palette));
-                });
-        });
-}
-
-fn control(ui: &mut Ui, action: Action, zoom: f64, hand: bool, palette: Palette) -> Response {
+fn draw_icon(painter: &Painter, rect: Rect, action: Action, ink: Color32) {
     use Action::*;
 
-    let label = match action {
-        ZoomOut => "缩小",
-        ResetZoom => "恢复 100% 缩放",
-        ZoomIn => "放大",
-        Select => "选择",
-        Hand => "平移画布",
-        Home => "回到原点",
-    };
-    let width = if action == ResetZoom { 44.0 } else { 30.0 };
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
-    let selected = (action == Select && !hand) || (action == Hand && hand);
-    response.widget_info(|| match action {
-        Select | Hand => WidgetInfo::selected(
-            WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            selected,
-            label,
-        ),
-        _ => WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label),
-    });
-
-    let painter = ui.painter();
-    if selected || response.is_pointer_button_down_on() {
-        painter.rect_filled(rect, 8, palette.selected);
-    } else if response.hovered() {
-        painter.rect_filled(rect, 8, palette.hover);
-    }
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect,
-            8,
-            Stroke::new(1.25_f32, palette.focus),
-            StrokeKind::Inside,
-        );
-    }
-    let ink = if selected || response.hovered() {
-        palette.text
-    } else {
-        palette.secondary
-    };
-    if action == ResetZoom {
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            format!("{:.0}%", zoom * 100.0),
-            FontId::monospace(11.0),
-            ink,
-        );
-    } else {
-        draw_icon(painter, rect.center(), action, ink);
-    }
-    response
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(label)
-}
-
-fn draw_icon(painter: &Painter, center: Pos2, action: Action, ink: Color32) {
-    use Action::*;
-
-    let stroke = Stroke::new(1.55_f32, ink);
-    let point = |x, y| center + vec2(x, y);
+    let center = rect.center();
+    let scale = rect.width() / 20.0;
+    let stroke = Stroke::new(1.55 * scale, ink);
+    let point = |x, y| center + vec2(x, y) * scale;
     let outline = |points: &[(f32, f32)]| {
         let points = points.iter().map(|&(x, y)| point(x, y)).collect();
         painter.add(Shape::closed_line(points, stroke));
@@ -233,19 +207,13 @@ fn draw_icon(painter: &Painter, center: Pos2, action: Action, ink: Color32) {
             }
         }
         Select => outline(&[
-            (-6.1, -5.9),
-            (-5.9, -6.5),
-            (-5.1, -6.5),
-            (3.9, -3.3),
-            (4.4, -2.4),
-            (3.0, -0.1),
-            (6.0, 3.3),
-            (6.1, 4.1),
-            (4.4, 5.8),
-            (3.6, 5.9),
-            (0.1, 2.2),
-            (-2.3, 4.1),
-            (-3.2, 3.8),
+            (-5.5, -7.4),
+            (6.7, 1.2),
+            (1.3, 2.0),
+            (3.8, 6.4),
+            (1.3, 7.7),
+            (-1.2, 3.2),
+            (-4.8, 7.2),
         ]),
         Hand => outline(&[
             (-3.8, 0.5),
@@ -281,17 +249,15 @@ fn draw_icon(painter: &Painter, center: Pos2, action: Action, ink: Color32) {
             (-5.8, -0.9),
         ]),
         Home => {
-            for sign in [-1.0, 1.0] {
-                let tip = point(7.0 * sign, -7.0 * sign);
-                painter.line_segment([tip, point(2.4 * sign, -2.4 * sign)], stroke);
-                painter.add(Shape::line(
-                    vec![
-                        tip - vec2(4.7 * sign, 0.0),
-                        tip,
-                        tip + vec2(0.0, 4.7 * sign),
-                    ],
-                    stroke,
-                ));
+            painter.circle_stroke(center, 6.1 * scale, stroke);
+            painter.circle_filled(center, 1.7 * scale, ink);
+            for tip in [
+                vec2(8.0, 0.0),
+                vec2(-8.0, 0.0),
+                vec2(0.0, 8.0),
+                vec2(0.0, -8.0),
+            ] {
+                painter.line_segment([center + tip * 0.72 * scale, center + tip * scale], stroke);
             }
         }
         ResetZoom => {}

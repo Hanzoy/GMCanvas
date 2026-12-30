@@ -1,0 +1,19 @@
+{
+  "kind": "canvas",
+  "id": "gmcanvas.default",
+  "name": "GMCanvas 内置节点",
+  "nodes": [
+    {
+      "id": "chat", "menu": "新建 Agent 会话", "icon": "plus",
+      "width": 544, "height": 662, "render": "native"
+    },
+    {
+      "id": "text", "menu": "文字节点", "title": "文字", "icon": "text",
+      "width": 352, "render": "native", "files": [".txt", ".md", ".markdown", ".log"]
+    },
+    {
+      "id": "image", "menu": "图片节点", "title": "图片", "icon": "image",
+      "width": 352, "render": "native", "files": [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]
+    }
+  ]
+}
